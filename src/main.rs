@@ -326,3 +326,263 @@ fn header_name(header: &Value) -> String {
 fn default_output(input: &Path) -> PathBuf {
     input.with_extension("sanitized.har")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // ----------------------------------------------------------------- helpers
+
+    fn sample_entry() -> Value {
+        json!({
+            "request": {
+                "method": "POST",
+                "url": "https://api.example.com/login?token=abc123&keep=1",
+                "headers": [
+                    {"name": "Cookie",        "value": "session=deadbeef"},
+                    {"name": "Authorization", "value": "Bearer xyz"},
+                    {"name": "Accept",        "value": "application/json"}
+                ],
+                "cookies": [
+                    {"name": "session", "value": "deadbeef"}
+                ],
+                "queryString": [
+                    {"name": "token", "value": "abc123"},
+                    {"name": "keep",  "value": "1"}
+                ],
+                "postData": {
+                    "text": "{\"password\":\"hunter2\",\"username\":\"alice\"}"
+                }
+            },
+            "response": {
+                "headers": [
+                    {"name": "Set-Cookie", "value": "session=newvalue"}
+                ],
+                "cookies": [
+                    {"name": "session", "value": "newvalue"}
+                ],
+                "content": {
+                    "text": "{\"access_token\":\"tok\",\"data\":\"ok\"}"
+                }
+            }
+        })
+    }
+
+    // ----------------------------------------------------------- header_name
+
+    #[test]
+    fn header_name_lowercases() {
+        assert_eq!(
+            header_name(&json!({"name": "Cookie", "value": "x"})),
+            "cookie"
+        );
+        assert_eq!(
+            header_name(&json!({"name": "AUTHORIZATION"})),
+            "authorization"
+        );
+    }
+
+    #[test]
+    fn header_name_missing_returns_empty() {
+        assert_eq!(header_name(&json!({"value": "x"})), "");
+        assert_eq!(header_name(&json!({})), "");
+    }
+
+    // --------------------------------------------------------- default_output
+
+    #[test]
+    fn default_output_replaces_har_extension() {
+        assert_eq!(
+            default_output(Path::new("capture.har")),
+            PathBuf::from("capture.sanitized.har")
+        );
+    }
+
+    #[test]
+    fn default_output_keeps_directory() {
+        assert_eq!(
+            default_output(Path::new("/tmp/logs/capture.har")),
+            PathBuf::from("/tmp/logs/capture.sanitized.har")
+        );
+    }
+
+    #[test]
+    fn default_output_no_extension() {
+        assert_eq!(
+            default_output(Path::new("capture")),
+            PathBuf::from("capture.sanitized.har")
+        );
+    }
+
+    // -------------------------------------------------------- redact_json_body
+
+    #[test]
+    fn body_redacts_top_level_secret_only() {
+        let mut v = json!({"password": "hunter2", "user": "alice"});
+        assert_eq!(redact_json_body(&mut v), 1);
+        assert_eq!(v["password"], json!(REDACTED));
+        assert_eq!(v["user"], json!("alice")); // não sensível: intacto
+    }
+
+    #[test]
+    fn body_key_match_is_case_insensitive() {
+        let mut v = json!({"Access_Token": "a", "ID_TOKEN": "b"});
+        assert_eq!(redact_json_body(&mut v), 2);
+        assert_eq!(v["Access_Token"], json!(REDACTED));
+        assert_eq!(v["ID_TOKEN"], json!(REDACTED));
+    }
+
+    #[test]
+    fn body_recurses_into_nested_objects() {
+        let mut v = json!({"data": {"auth": {"token": "secret", "exp": 99}}});
+        assert_eq!(redact_json_body(&mut v), 1);
+        assert_eq!(v["data"]["auth"]["token"], json!(REDACTED));
+        assert_eq!(v["data"]["auth"]["exp"], json!(99));
+    }
+
+    #[test]
+    fn body_recurses_into_arrays() {
+        let mut v = json!({"items": [{"secret": "a"}, {"secret": "b"}, {"keep": "c"}]});
+        assert_eq!(redact_json_body(&mut v), 2);
+        assert_eq!(v["items"][0]["secret"], json!(REDACTED));
+        assert_eq!(v["items"][1]["secret"], json!(REDACTED));
+        assert_eq!(v["items"][2]["keep"], json!("c"));
+    }
+
+    #[test]
+    fn body_sensitive_subtree_is_replaced_not_descended() {
+        let mut v = json!({"token": {"nested": "ainda-secreto"}});
+        assert_eq!(redact_json_body(&mut v), 1);
+        assert_eq!(v["token"], json!(REDACTED));
+    }
+
+    #[test]
+    fn body_without_secrets_is_noop() {
+        let mut v = json!({"a": 1, "b": [2, 3], "c": {"d": "e"}});
+        let before = v.clone();
+        assert_eq!(redact_json_body(&mut v), 0);
+        assert_eq!(v, before);
+    }
+
+    // ------------------------------------------------------------ redact_entry
+
+    #[test]
+    fn entry_counts_every_redaction() {
+        let mut e = sample_entry();
+        assert_eq!(redact_entry(&mut e), 8);
+    }
+
+    #[test]
+    fn entry_redacts_request_headers_selectively() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+        let headers = e.pointer("/request/headers").unwrap().as_array().unwrap();
+        let value_of = |name: &str| {
+            headers
+                .iter()
+                .find(|h| h["name"] == json!(name))
+                .map(|h| h["value"].clone())
+        };
+        assert_eq!(value_of("Cookie"), Some(json!(REDACTED)));
+        assert_eq!(value_of("Authorization"), Some(json!(REDACTED)));
+        assert_eq!(value_of("Accept"), Some(json!("application/json"))); // intacto
+    }
+
+    #[test]
+    fn entry_redacts_response_set_cookie() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+        assert_eq!(
+            e.pointer("/response/headers/0/value").unwrap(),
+            &json!(REDACTED)
+        );
+    }
+
+    #[test]
+    fn entry_redacts_cookie_arrays_in_both_directions() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+        assert_eq!(
+            e.pointer("/request/cookies/0/value").unwrap(),
+            &json!(REDACTED)
+        );
+        assert_eq!(
+            e.pointer("/response/cookies/0/value").unwrap(),
+            &json!(REDACTED)
+        );
+    }
+
+    #[test]
+    fn entry_redacts_query_string_selectively() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+        let qs = e
+            .pointer("/request/queryString")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let token = qs.iter().find(|q| q["name"] == json!("token")).unwrap();
+        let keep = qs.iter().find(|q| q["name"] == json!("keep")).unwrap();
+        assert_eq!(token["value"], json!(REDACTED));
+        assert_eq!(keep["value"], json!("1")); // não sensível: intacto
+    }
+
+    #[test]
+    fn entry_redacts_json_bodies() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+
+        let req: Value = serde_json::from_str(
+            e.pointer("/request/postData/text")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(req["password"], json!(REDACTED));
+        assert_eq!(req["username"], json!("alice"));
+
+        let resp: Value = serde_json::from_str(
+            e.pointer("/response/content/text")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resp["access_token"], json!(REDACTED));
+        assert_eq!(resp["data"], json!("ok"));
+    }
+
+    #[test]
+    fn entry_leaves_non_json_body_untouched() {
+        let mut e = json!({
+            "request": { "postData": { "text": "isto nao e json, texto puro" } }
+        });
+        assert_eq!(redact_entry(&mut e), 0);
+        assert_eq!(
+            e.pointer("/request/postData/text").unwrap(),
+            &json!("isto nao e json, texto puro")
+        );
+    }
+
+    #[test]
+    fn entry_with_missing_sections_does_not_panic() {
+        let mut e = json!({"request": {"url": "https://x/"}});
+        assert_eq!(redact_entry(&mut e), 0);
+    }
+
+    #[test]
+    fn entry_sensitive_header_without_value_is_not_counted() {
+        let mut e = json!({"request": {"headers": [{"name": "Authorization"}]}});
+        assert_eq!(redact_entry(&mut e), 0);
+    }
+
+    #[test]
+    fn entry_does_not_redact_token_inside_raw_url() {
+        let mut e = sample_entry();
+        redact_entry(&mut e);
+        let url = e.pointer("/request/url").unwrap().as_str().unwrap();
+        assert!(url.contains("token=abc123"), "URL crua ainda expõe o token");
+    }
+}
