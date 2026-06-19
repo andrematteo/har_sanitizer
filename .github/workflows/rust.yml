@@ -18,20 +18,20 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact_name: kami-rs
-            asset_name: kami-rs-linux-x86_64
+            artifact_name: har_sanitizer
+            asset_name: har_sanitizer-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_name: kami-rs.exe
-            asset_name: kami-rs-windows-x86_64.exe
+            artifact_name: har_sanitizer.exe
+            asset_name: har_sanitizer-windows-x86_64.exe
           - os: macos-latest
             target: x86_64-apple-darwin
-            artifact_name: kami-rs
-            asset_name: kami-rs-macos-x86_64
+            artifact_name: har_sanitizer
+            asset_name: har_sanitizer-macos-x86_64
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact_name: kami-rs
-            asset_name: kami-rs-macos-aarch64
+            artifact_name: har_sanitizer
+            asset_name: har_sanitizer-macos-aarch64
     runs-on: ${{ matrix.os }}
 
     steps:

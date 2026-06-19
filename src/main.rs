@@ -227,11 +227,11 @@ fn redact_entry(entry: &mut Value) -> usize {
     for path in ["/request/headers", "/response/headers"] {
         if let Some(headers) = entry.pointer_mut(path).and_then(Value::as_array_mut) {
             for h in headers.iter_mut() {
-                if SENSITIVE_HEADERS.contains(&header_name(h).as_str()) {
-                    if let Some(v) = h.get_mut("value") {
-                        *v = Value::String(REDACTED.into());
-                        n += 1;
-                    }
+                if SENSITIVE_HEADERS.contains(&header_name(h).as_str())
+                    && let Some(v) = h.get_mut("value")
+                {
+                    *v = Value::String(REDACTED.into());
+                    n += 1;
                 }
             }
         }
@@ -260,28 +260,27 @@ fn redact_entry(entry: &mut Value) -> usize {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if SENSITIVE_QUERY.contains(&name.as_str()) {
-                if let Some(v) = q.get_mut("value") {
-                    *v = Value::String(REDACTED.into());
-                    n += 1;
-                }
+            if SENSITIVE_QUERY.contains(&name.as_str())
+                && let Some(v) = q.get_mut("value")
+            {
+                *v = Value::String(REDACTED.into());
+                n += 1;
             }
         }
     }
 
     // Request and response bodies (postData.text / content.text), when JSON.
     for path in ["/request/postData/text", "/response/content/text"] {
-        if let Some(text_node) = entry.pointer_mut(path) {
-            if let Some(text) = text_node.as_str() {
-                if let Ok(mut body) = serde_json::from_str::<Value>(text) {
-                    let hits = redact_json_body(&mut body);
-                    if hits > 0 {
-                        // Re-serialize the scrubbed JSON back into the text field.
-                        if let Ok(s) = serde_json::to_string(&body) {
-                            *text_node = Value::String(s);
-                            n += hits;
-                        }
-                    }
+        if let Some(text_node) = entry.pointer_mut(path)
+            && let Some(text) = text_node.as_str()
+            && let Ok(mut body) = serde_json::from_str::<Value>(text)
+        {
+            let hits = redact_json_body(&mut body);
+            if hits > 0 {
+                // Re-serializa o JSON limpo de volta no campo de texto.
+                if let Ok(s) = serde_json::to_string(&body) {
+                    *text_node = Value::String(s);
+                    n += hits;
                 }
             }
         }
